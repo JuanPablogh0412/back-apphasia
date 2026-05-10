@@ -1,6 +1,7 @@
 import os
 import json
 import re
+import time
 import uuid
 from typing import Dict, List, Optional
 from typing_extensions import TypedDict
@@ -9,7 +10,7 @@ from dotenv import load_dotenv
 import firebase_admin
 from firebase_admin import credentials, firestore
 from langgraph.graph import StateGraph
-from openai import AzureOpenAI
+from groq import Groq
 
 from prompts.prompts_vnest import (
     generate_verb_prompt,
@@ -34,23 +35,13 @@ db = firestore.client()
 
 
 # ============================================================
-# Azure OpenAI
+# Gemini
 # ============================================================
 
 load_dotenv("env.env")
 
-AZURE_ENDPOINT = "https://invuniandesai-2.openai.azure.com/"
-AZURE_DEPLOYMENT = "gpt-4.1"
-AZURE_API_KEY = os.getenv("AZURE_API_KEY")
-AZURE_API_VERSION = "2024-12-01-preview"
-
-
-def get_client() -> AzureOpenAI:
-    return AzureOpenAI(
-        api_key=AZURE_API_KEY,
-        azure_endpoint=AZURE_ENDPOINT,
-        api_version=AZURE_API_VERSION,
-    )
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 # ============================================================
@@ -100,18 +91,26 @@ def parse_json(raw: str):
 
 
 def run_prompt(prompt: str) -> Dict:
-    client = get_client()
-    resp = client.chat.completions.create(
-        model=AZURE_DEPLOYMENT,
-        messages=[
-            {"role": "system", "content": "Eres experto en generación de ejercicios VNeST."},
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.4,
-        max_tokens=2100,
-        response_format={"type": "json_object"},
-    )
-    return parse_json(resp.choices[0].message.content)
+    client = Groq(api_key=GROQ_API_KEY)
+    for attempt in range(3):
+        try:
+            resp = client.chat.completions.create(
+                model=GROQ_MODEL,
+                messages=[
+                    {"role": "system", "content": "Eres experto en generación de ejercicios VNeST."},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.4,
+                max_tokens=2100,
+                response_format={"type": "json_object"},
+            )
+            return parse_json(resp.choices[0].message.content)
+        except Exception as e:
+            msg = str(e).lower()
+            if attempt < 2 and ("429" in msg or "quota" in msg or "retry" in msg or "exhausted" in msg):
+                time.sleep(30 * (attempt + 1))
+                continue
+            raise
 
 
 def _validate_final(out5: dict):

@@ -1,12 +1,13 @@
 import os
 import json
+import time
 import uuid
 from typing import Dict, Any
 
 from dotenv import load_dotenv
 import firebase_admin
 from firebase_admin import credentials, firestore
-from openai import AzureOpenAI
+from groq import Groq
 
 from prompts.prompts_personalization import generate_personalization_prompt
 from logic.assign_logic import assign_exercise_to_patient
@@ -26,23 +27,13 @@ db = firestore.client()
 
 
 # ============================================================
-# Azure OpenAI
+# Gemini
 # ============================================================
 
 load_dotenv("env.env")
 
-AZURE_ENDPOINT = "https://invuniandesai-2.openai.azure.com/"
-AZURE_DEPLOYMENT = "gpt-4.1"
-AZURE_API_KEY = os.getenv("AZURE_API_KEY")
-AZURE_API_VERSION = "2024-12-01-preview"
-
-
-def get_client() -> AzureOpenAI:
-    return AzureOpenAI(
-        api_key=AZURE_API_KEY,
-        azure_endpoint=AZURE_ENDPOINT,
-        api_version=AZURE_API_VERSION,
-    )
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = "llama-3.3-70b-versatile"
 
 
 # ============================================================
@@ -126,24 +117,32 @@ def save_personalized_exercise(exercise_data: Dict[str, Any]) -> str:
 # ============================================================
 
 def run_prompt(prompt: str) -> Dict[str, Any]:
-    client = get_client()
-    resp = client.chat.completions.create(
-        model=AZURE_DEPLOYMENT,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "Eres un terapeuta experto en lenguaje y afasia. "
-                    "Debes personalizar ejercicios de terapia."
-                ),
-            },
-            {"role": "user", "content": prompt},
-        ],
-        temperature=0.4,
-        max_tokens=3000,
-        response_format={"type": "json_object"},
-    )
-    return json.loads(resp.choices[0].message.content.strip())
+    client = Groq(api_key=GROQ_API_KEY)
+    for attempt in range(3):
+        try:
+            resp = client.chat.completions.create(
+                model=GROQ_MODEL,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "Eres un terapeuta experto en lenguaje y afasia. "
+                            "Debes personalizar ejercicios de terapia."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.4,
+                max_tokens=3000,
+                response_format={"type": "json_object"},
+            )
+            return json.loads(resp.choices[0].message.content)
+        except Exception as e:
+            msg = str(e).lower()
+            if attempt < 2 and ("429" in msg or "quota" in msg or "retry" in msg or "exhausted" in msg):
+                time.sleep(30 * (attempt + 1))
+                continue
+            raise
 
 
 # ============================================================
